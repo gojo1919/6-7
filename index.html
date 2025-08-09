@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>2D Minecraft - Improved Pure Code</title>
+<style>
+  body, html {
+    margin: 0; overflow: hidden; background: black; user-select: none;
+  }
+  canvas {
+    display: block; background: #87CEEB;
+    cursor: crosshair;
+  }
+  #hotbar {
+    position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 10px; background: rgba(0,0,0,0.5);
+    padding: 6px 12px; border-radius: 8px; font-family: monospace;
+    color: white;
+  }
+  .slot {
+    width: 40px; height: 40px; border: 2px solid white; border-radius: 4px;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: bold; font-size: 18px; cursor: pointer;
+    user-select: none;
+  }
+  .selected {
+    border-color: yellow;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hotbar"></div>
+<script>
+(() => {
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const hotbar = document.getElementById("hotbar");
+
+  // Resize canvas to fill window
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  // Settings
+  const tileSize = 32;
+  const worldWidth = 200;
+  const worldHeight = 50;
+
+  // Block types
+  const BLOCKS = {
+    air: null,
+    grass: { color: "#4CAF50", name: "Grass" },
+    dirt: { color: "#8B4513", name: "Dirt" },
+    stone: { color: "#555555", name: "Stone" },
+    wood: { color: "#A0522D", name: "Wood" },
+    leaves: { color: "#228B22", name: "Leaves" },
+  };
+
+  // World data (2D array)
+  let world = [];
+
+  // Helper: noise function (simple)
+  function noise(x) {
+    return (Math.sin(x * 0.1) + 1) / 2;
+  }
+
+  // Generate terrain with trees and stone clusters
+  function generateWorld() {
+    for (let x = 0; x < worldWidth; x++) {
+      world[x] = [];
+      let groundHeight = Math.floor(worldHeight / 2) + Math.floor(noise(x) * 5 - 2);
+      for (let y = 0; y < worldHeight; y++) {
+        if (y < groundHeight) world[x][y] = "air";
+        else if (y === groundHeight) world[x][y] = "grass";
+        else if (y < groundHeight + 4) world[x][y] = "dirt";
+        else world[x][y] = "stone";
+      }
+    }
+
+    // Add trees randomly
+    for (let x = 5; x < worldWidth - 5; x++) {
+      if (Math.random() < 0.05) {
+        // find ground
+        let y = 0;
+        while (y < worldHeight && world[x][y] === "air") y++;
+        y--;
+        // tree trunk height
+        let height = 4 + Math.floor(Math.random() * 2);
+        for (let h = 0; h < height; h++) {
+          if (y - h >= 0) world[x][y - h] = "wood";
+        }
+        // leaves top (3x3 area)
+        for (let lx = x - 1; lx <= x + 1; lx++) {
+          for (let ly = y - height - 2; ly <= y - height; ly++) {
+            if (lx >= 0 && lx < worldWidth && ly >= 0 && ly < worldHeight) {
+              if (world[lx][ly] === "air") world[lx][ly] = "leaves";
+            }
+          }
+        }
+      }
+    }
+
+    // Stone clusters on surface
+    for (let i = 0; i < 30; i++) {
+      let cx = Math.floor(Math.random() * worldWidth);
+      let cy = Math.floor(worldHeight / 2 + Math.random() * 10);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          let nx = cx + dx;
+          let ny = cy + dy;
+          if (nx >= 0 && nx < worldWidth && ny >= 0 && ny < worldHeight) {
+            if (world[nx][ny] !== "air") world[nx][ny] = "stone";
+          }
+        }
+      }
+    }
+  }
+  generateWorld();
+
+  // Player
+  const player = {
+    x: 10,
+    y: 20,
+    width: 0.8,
+    height: 1.8,
+    vx: 0,
+    vy: 0,
+    speed: 0.18,
+    jumpPower: -1.4,
+    onGround: false,
+  };
+
+  // Inventory
+  let inventory = {
+    grass: 0,
+    dirt: 0,
+    stone: 0,
+    wood: 0,
+    leaves: 0
+  };
+
+  // Hotbar order (placeable blocks)
+  const hotbarBlocks = ["grass", "dirt", "stone", "wood", "leaves"];
+  let selectedSlot = 0;
+
+  // Input
+  const keys = {};
+  window.addEventListener("keydown", (e) => {
+    keys[e.code] = true;
+    // Number keys for hotbar select
+    if (e.code.startsWith("Digit")) {
+      const digit = parseInt(e.code.replace("Digit", ""), 10) - 1;
+      if (digit >= 0 && digit < hotbarBlocks.length) selectedSlot = digit;
+    }
+    e.preventDefault();
+  });
+  window.addEventListener("keyup", (e) => {
+    keys[e.code] = false;
+    e.preventDefault();
+  });
+
+  // Mouse input for block breaking/placing
+  let mouse = {
+    x: 0,
+    y: 0,
+    leftDown: false,
+    rightDown: false,
+    breakTimer: 0,
+    breakPos: null,
+  };
+
+  canvas.addEventListener("mousemove", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    mouse.x = e.clientX - rect.left + cam.x;
+    mouse.y = e.clientY - rect.top + cam.y;
+  });
+
+  canvas.addEventListener("mousedown", (e) => {
+    if (e.button === 0) mouse.leftDown = true;
+    if (e.button === 2) mouse.rightDown = true;
+  });
+
+  canvas.addEventListener("mouseup", (e) => {
+    if (e.button === 0) {
+      mouse.leftDown = false;
+      mouse.breakTimer = 0;
+      mouse.breakPos = null;
+    }
+    if (e.button === 2) mouse.rightDown = false;
+  });
+
+  // Prevent context menu on right click
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  // Physics
+  const gravity = 0.06;
+  const friction = 0.85;
+
+  function collides(x, y, w, h) {
+    for (let px = Math.floor(x); px < Math.ceil(x + w); px++) {
+      for (let py = Math.floor(y); py < Math.ceil(y + h); py++) {
+        if (px < 0 || px >= worldWidth || py < 0 || py >= worldHeight) return true;
+        if (world[px][py] !== "air") return true;
+      }
+    }
+    return false;
+  }
+
+  // Camera
+  const cam = { x: 0, y: 0 };
+
+  function updateCamera() {
+    cam.x = player.x * tileSize - canvas.width / 2 + (player.width * tileSize) / 2;
+    cam.y = player.y * tileSize - canvas.height / 2 + (player.height * tileSize) / 2;
+    // Clamp camera to world bounds
+    cam.x = Math.min(cam.x, worldWidth * tileSize - canvas.width);
+    cam.x = Math.max(cam.x, 0);
+    cam.y = Math.min(cam.y, worldHeight * tileSize - canvas.height);
+    cam.y = Math.max(cam.y, 0);
+  }
+
+  // Block breaking mechanics
+  function tryBreakBlock() {
+    if (!mouse.leftDown) {
+      mouse.breakTimer = 0;
+      mouse.breakPos = null;
+      return;
+    }
+    const tx = Math.floor(mouse.x / tileSize);
+    const ty = Math.floor(mouse.y / tileSize);
+    if (tx < 0 || tx >= worldWidth || ty < 0 || ty >= worldHeight) {
+      mouse.breakTimer = 0;
+      mouse.breakPos = null;
+      return;
+    }
+    if (world[tx][ty] === "air") {
+      mouse.breakTimer = 0;
+      mouse.breakPos = null;
+      return;
+    }
+    // If starting to break new block, reset timer
+    if (!mouse.breakPos || mouse.breakPos[0] !== tx || mouse.breakPos[1] !== ty) {
+      mouse.breakTimer = 0;
+      mouse.breakPos = [tx, ty];
+    }
+    mouse.breakTimer++;
+    // Break delay: ~20 frames (~0.33s at 60fps)
+    if (mouse.breakTimer > 20) {
+      // Add block to inventory
+      inventory[world[tx][ty]] = (inventory[world[tx][ty]] || 0) + 1;
+      world[tx][ty] = "air";
+      mouse.breakTimer = 0;
+      mouse.breakPos = null;
+    }
+  }
+
+  // Block placing mechanics
+  function tryPlaceBlock() {
+    if (!mouse.rightDown) return;
+    const tx = Math.floor(mouse.x / tileSize);
+    const ty = Math.floor(mouse.y / tileSize);
+    if (tx < 0 || tx >= worldWidth || ty < 0 || ty >= worldHeight) return;
+    if (world[tx][ty] !== "air") return;
+    const blockToPlace = hotbarBlocks[selectedSlot];
+    if (!blockToPlace) return;
+    if ((inventory[blockToPlace] || 0) < 1) return;
+    // Place block
+    world[tx][ty] = blockToPlace;
+    inventory[blockToPlace]--;
+    mouse.rightDown = false; // only place once per click
+  }
+
+  // Update player physics and controls
+  function updatePlayer() {
+    // Horizontal input
+    if (keys["ArrowLeft"] || keys["KeyA"]) player.vx = -player.speed;
+    else if (keys["ArrowRight"] || keys["KeyD"]) player.vx = player.speed;
+    else player.vx = 0;
+
+    // Jump
+    if ((keys["ArrowUp"] || keys["KeyW"] || keys["Space"]) && player.onGround) {
+      player.vy = player.jumpPower;
+      player.onGround = false;
+    }
+
+    // Apply gravity
+    player.vy += gravity;
+
+    // Horizontal collision
+    let newX = player.x + player.vx;
+    if (!collides(newX, player.y, player.width, player.height)) {
+      player.x = newX;
+    }
+
+    // Vertical collision
+    let newY = player.y + player.vy;
+    if (!collides(player.x, newY, player.width, player.height)) {
+      player.y = newY;
+      player.onGround = false;
+    } else {
+      if (player.vy > 0) player.onGround = true;
+      player.vy = 0;
+    }
+  }
+
+  // Day/Night cycle
+  let time = 0; // 0 to 1, loops
+  function getSkyColor() {
+    // Cycle from day blue to dark night blue and back
+    const dayColor = { r: 135, g: 206, b: 235 }; // #87CEEB
+    const nightColor = { r: 15, g: 15, b: 40 };
+    // Simple smooth step between colors
+    let t = Math.sin(time * Math.PI * 2) * 0.5 + 0.5;
+    const r = Math.round(dayColor.r * t + nightColor.r * (1 - t));
+    const g = Math.round(dayColor.g * t + nightColor.g * (1 - t));
+    const b = Math.round(dayColor.b * t + nightColor.b * (1 - t));
+    return `rgb(${r},${g},${b})`;
+  }
+
+  // Draw everything
+  function draw() {
+    // Sky
+    ctx.fillStyle = getSkyColor();
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Draw world blocks
+    for (let x = 0; x < worldWidth; x++) {
+      for (let y = 0; y < worldHeight; y++) {
+        const block = world[x][y];
+        if (block && block !== "air") {
+          const cx = x * tileSize - cam.x;
+          const cy = y * tileSize - cam.y;
+          if (cx + tileSize < 0 || cx > canvas.width || cy + tileSize < 0 || cy > canvas.height) continue;
+          ctx.fillStyle = BLOCKS[block].color;
+          ctx.fillRect(cx, cy, tileSize, tileSize);
+
+          // Simple block shading
+          ctx.strokeStyle = "rgba(0,0,0,0.15)";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(cx + 0.5, cy + 0.5, tileSize - 1, tileSize - 1);
+        }
+      }
+    }
+
+    // Draw player (yellow rectangle)
+    ctx.fillStyle = "#FFD700";
+    const px = player.x * tileSize - cam.x;
+    const py = player.y * tileSize - cam.y;
+    ctx.fillRect(px, py, player.width * tileSize, player.height * tileSize);
+
+    // Draw breaking block progress (red overlay)
+    if (mouse.breakPos) {
+      const [bx, by] = mouse.breakPos;
+      const progress = Math.min(mouse.breakTimer / 20, 1);
+      const bxScreen = bx * tileSize - cam.x;
+      const byScreen = by * tileSize - cam.y;
+      ctx.fillStyle = `rgba(255, 0, 0, ${progress * 0.5})`;
+      ctx.fillRect(bxScreen, byScreen, tileSize, tileSize);
+    }
+  }
+
+  // Draw hotbar
+  function drawHotbar() {
+    hotbar.innerHTML = "";
+    hotbarBlocks.forEach((block, i) => {
+      const slot = document.createElement("div");
+      slot.className = "slot";
+      if (i === selectedSlot) slot.classList.add("selected");
+      slot.textContent = `${block[0].toUpperCase()}(${inventory[block] || 0})`;
+      slot.title = block.charAt(0).toUpperCase() + block.slice(1);
+      slot.onclick = () => selectedSlot = i;
+      hotbar.appendChild(slot);
+    });
+  }
+
+  // Main game loop
+  function gameLoop() {
+    updatePlayer();
+    tryBreakBlock();
+    tryPlaceBlock();
+    updateCamera();
+    time += 0.002;
+    if (time > 1) time -= 1;
+    draw();
+    drawHotbar();
+    requestAnimationFrame(gameLoop);
+  }
+
+  gameLoop();
+})();
+</script>
+</body>
+</html>
